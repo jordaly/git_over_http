@@ -480,3 +480,4 @@ html[data-theme="dark"] .md-body .markdown-render-target { background: transpare
 .repo-delete-form { max-width: 480px; display: grid; gap: 8px; }
 .repo-delete-form input { width: 100%; }
 .repo-delete-form button { justify-self: start; }
+.repo-topbar-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }

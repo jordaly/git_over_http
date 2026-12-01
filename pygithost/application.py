@@ -1659,7 +1659,7 @@ def _app_header() -> SafeHTML:
                 ("/issues/new", "issue-opened", "New issue"),
                 ("/pulls/new", "git-pull-request", "New pull request"),
                 ("/discussions/new", "comment-discussion", "New discussion"),
-                ("/branches", "git-branch", "New branch"),
+                ("/branches#new-branch", "git-branch", "New branch"),
             )
         )
 
@@ -4162,6 +4162,11 @@ document.addEventListener("DOMContentLoaded", function() {{
             (default_rows if b == default_branch else rows).append(row)
 
         if can_write:
+            new_branch_button = safe_html(
+                html_t(
+                    t'<a class="btn btn-primary repo-new-button" href="#new-branch">{octicon("git-branch")}New branch</a>'
+                )
+            )
             create_box = safe_html(
                 html_t(
                     t"""<details id="new-branch" class="box repo-create"{safe_html(" open" if notice_kind == "warn" else "")}><summary>New branch</summary>
@@ -4169,10 +4174,25 @@ document.addEventListener("DOMContentLoaded", function() {{
 <div><label for="branch-name">New branch name</label><input id="branch-name" name="new_branch" placeholder="feature/my-change" required/></div>
 <div><label for="branch-base">Create from branch, tag, or commit</label><input id="branch-base" name="from_ref" list="branch-bases" value="{default_branch}" required/><datalist id="branch-bases">{join_html([html_t(t'<option value="{b}"></option>') for b in branches])}</datalist></div>
 <div><button type="submit">Create branch</button></div>
-</div><p class="muted">Your new branch starts at the selected revision. Protected branch names cannot be created here.</p></form></details>"""
+</div><p class="muted">Your new branch starts at the selected revision. Protected branch names cannot be created here.</p></form></details>
+<script>(function() {{
+  const panel = document.getElementById("new-branch");
+  function reveal() {{
+    if (window.location.hash !== "#new-branch") return;
+    panel.open = true;
+    const name = document.getElementById("branch-name");
+    if (name) setTimeout(function() {{ name.focus(); }}, 0);
+  }}
+  window.addEventListener("hashchange", reveal);
+  document.querySelectorAll('a[href$="#new-branch"]').forEach(function(link) {{
+    link.addEventListener("click", function() {{ if (window.location.hash === "#new-branch") reveal(); }});
+  }});
+  reveal();
+}})();</script>"""
                 )
             )
         else:
+            new_branch_button = safe_html("")
             create_box = safe_html(
                 '<div class="box warn" style="margin-bottom:14px">You don’t have <code>write</code> scope, so branch create/delete is disabled.</div>'
             )
@@ -4209,7 +4229,7 @@ document.addEventListener("DOMContentLoaded", function() {{
             else safe_html("")
         )
         body = html_t(
-            t"""<main class="repo-page">{_repo_tabs(base, "branches")}<div class="topbar"><div><h2>Branches</h2><p class="muted">Manage development branches and open pull requests.</p></div><span class="pill">{len(branches)} branches</span></div>
+            t"""<main class="repo-page">{_repo_tabs(base, "branches")}<div class="topbar"><div><h2>Branches</h2><p class="muted">Manage development branches and open pull requests.</p></div><div class="repo-topbar-actions"><span class="pill">{len(branches)} branches</span>{new_branch_button}</div></div>
 {notice_html}
 <form class="repo-search" method="GET" action="{base}/branches" role="search"><input type="hidden" name="per_page" value="{_page_size(params)}"><label for="branch-search">Find a branch</label><div class="row"><input id="branch-search" type="search" name="q" value="{search}" placeholder="Search branches…" maxlength="128">
 <select name="view" aria-label="Branch filter"><option value="all"{safe_html(" selected" if view == "all" else "")}>All branches</option><option value="protected"{safe_html(" selected" if view == "protected" else "")}>Protected branches</option><option value="merged"{safe_html(" selected" if view == "merged" else "")}>Merged branches</option></select>

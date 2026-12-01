@@ -633,6 +633,9 @@ class RepositoryUITests(unittest.TestCase):
         self.assertIn('onsubmit="return confirm(', page)
         self.assertIn("source=feature%2Fapi", page)
         self.assertIn('<option value="merged">Merged branches</option>', page)
+        self.assertIn('class="btn btn-primary repo-new-button" href="#new-branch"', page)
+        self.assertIn('document.getElementById("new-branch")', page)
+        self.assertIn('href="' + self.base + '/branches#new-branch"', page)
         _, page = self.request(self.base + "/branches?q=FEATURE&sort=name")
         articles = page.split('<article class="repo-branch-row">')[1:]
         self.assertEqual(len(articles), 1)
@@ -647,6 +650,8 @@ class RepositoryUITests(unittest.TestCase):
             _, page = self.request(self.base + "/branches")
         self.assertNotIn('action="' + self.base + '/branches/delete"', page)
         self.assertNotIn('action="' + self.base + '/branches/create"', page)
+        self.assertNotIn('class="btn btn-primary repo-new-button" href="#new-branch"', page)
+        self.assertNotIn('document.getElementById("new-branch")', page)
 
     def test_branches_merged_into_default_are_marked(self):
         # Fast-forward the default branch through one topic branch, then leave

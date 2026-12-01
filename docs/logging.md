@@ -171,7 +171,7 @@ PyGitHost.
 
 | Variable | Value |
 | --- | --- |
-| `PYGITHOST_SENTINEL_URL` | Sentinel base URL, for example `https://192.168.16.16:8002`. Leave unset to disable export. |
+| `PYGITHOST_SENTINEL_URL` | Sentinel base URL, for example `https://192.168.16.11:8002`. Leave unset to disable export. |
 | `PYGITHOST_SENTINEL_KEY` | The application's ingestion key. Store it in a restricted service environment or secret store. |
 | `PYGITHOST_SENTINEL_APPLICATION` | Sentinel application name the key is authorized for, defaulting to `PyGitHost`. |
 | `PYGITHOST_SENTINEL_ENVIRONMENT` | Deployment name used in Sentinel, defaulting to `production`. |

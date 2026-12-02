@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import unquote
 
-from .. import database, webide
+from .. import database, pulls, webide
 from ..ci import protected_branch
 from ..repo_templates import GITIGNORE_TEMPLATES, LICENSES, initial_files
 from . import data, git, text_mutations
@@ -261,6 +261,21 @@ async def route(
                         parent_pull = cast(Pull, parents[0])
                         await branch_head(path, parent_pull["head"]["ref"])
                         await branch_head(path, parent_pull["base"]["ref"])
+                    snapshot: tuple[str | None, str | None, str | None] = (None, None, None)
+                    if (
+                        kind == "pulls"
+                        and not comment_id
+                        and doc.get("state") == "closed"
+                        and parents[0]["state"] == "open"
+                    ):
+                        parent_pull = cast(Pull, parents[0])
+                        snapshot = await asyncio.to_thread(
+                            pulls.branch_snapshot,
+                            path,
+                            identity,
+                            parent_pull["head"]["ref"],
+                            parent_pull["base"]["ref"],
+                        )
                     edit_result = await asyncio.to_thread(
                         text_mutations.edit,
                         kind,
@@ -271,6 +286,7 @@ async def route(
                         api.identity,
                         comment_id=int(comment_id) if comment_id else None,
                         delete=method == "DELETE",
+                        snapshot=snapshot,
                     )
                     if (
                         kind == "pulls"

@@ -44,6 +44,7 @@ from .database_types import (
     PullRequestBranchRow,
     PullRequestListRow,
     PullRequestRow,
+    PullRequestSnapshot,
     RetentionConfig,
     SessionRow,
     SQLValue,
@@ -1855,27 +1856,40 @@ def db_pr_list(
         conn.close()
 
 
-def db_pr_close(pr_id: int) -> None:
-    conn = _db_connect()
-    try:
-        conn.execute(
-            "UPDATE pull_requests SET status='closed', closed_at=datetime('now') WHERE id=? AND status='open'",
-            (int(pr_id),),
-        )
-    finally:
-        conn.close()
-
-
-def db_pr_mark_merged(pr_id: int, method: str, merge_commit: str) -> None:
+def db_pr_close(pr_id: int, snapshot: PullRequestSnapshot = (None, None, None)) -> None:
+    """Close an open pull request, freezing its (head, base, merge base) commits."""
     conn = _db_connect()
     try:
         conn.execute(
             """
             UPDATE pull_requests
-            SET status='merged', merged_at=datetime('now'), merge_method=?, merge_commit=?
+            SET status='closed', closed_at=datetime('now'),
+                closed_head_sha=?, closed_base_sha=?, closed_merge_base=?
             WHERE id=? AND status='open'
             """,
-            (method, merge_commit, int(pr_id)),
+            (*snapshot, int(pr_id)),
+        )
+    finally:
+        conn.close()
+
+
+def db_pr_mark_merged(
+    pr_id: int,
+    method: str,
+    merge_commit: str,
+    snapshot: PullRequestSnapshot = (None, None, None),
+) -> None:
+    """Mark an open pull request merged, freezing its (head, base, merge base) commits."""
+    conn = _db_connect()
+    try:
+        conn.execute(
+            """
+            UPDATE pull_requests
+            SET status='merged', merged_at=datetime('now'), merge_method=?, merge_commit=?,
+                closed_head_sha=?, closed_base_sha=?, closed_merge_base=?
+            WHERE id=? AND status='open'
+            """,
+            (method, merge_commit, *snapshot, int(pr_id)),
         )
     finally:
         conn.close()
@@ -3287,7 +3301,8 @@ def db_pr_reopen(pr_id: int) -> None:
     conn = _db_connect()
     try:
         conn.execute(
-            "UPDATE pull_requests SET status='open', closed_at=NULL WHERE id=? AND status='closed'",
+            "UPDATE pull_requests SET status='open', closed_at=NULL, closed_head_sha=NULL, "
+            "closed_base_sha=NULL, closed_merge_base=NULL WHERE id=? AND status='closed'",
             (int(pr_id),),
         )
     finally:

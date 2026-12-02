@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import logging
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -20,6 +21,8 @@ from . import database, merging, pull_store, sentinel
 from .ci import MERGE_METHODS
 from .diffview import extract_suggestion
 from .pull_store import Review, Side, Thread
+
+logger = logging.getLogger(__name__)
 
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
 REVIEW_EVENTS: dict[str, pull_store.ReviewState] = {
@@ -111,9 +114,13 @@ class PullRequest(TypedDict):
     merged_at: str | None
     merge_method: str | None
     merge_commit: str | None
+    # Commits the pull request covers: live branch tips while open, frozen at the
+    # moment it was merged or closed afterwards.
     head_sha: str | None
     base_sha: str | None
     merge_base: str | None
+    # Current tip of the head branch, None once the branch is gone.
+    live_head_sha: str | None
     head_deleted_sha: str | None
 
 
@@ -155,13 +162,29 @@ async def load(ctx: Context, pr_id: int) -> PullRequest:
     if row[7] is not None:
         user = await _thread(database.db_get_user_by_id, row[7])
         author = user[1] if user else None
-    head_sha = await _thread(merging.resolve, ctx.repo_git, "refs/heads/" + row[5])
-    base_sha = await _thread(merging.resolve, ctx.repo_git, "refs/heads/" + row[6])
-    merge_base = (
-        await _thread(merging.merge_base, ctx.repo_git, base_sha, head_sha)
-        if head_sha and base_sha
-        else None
-    )
+    live_head = await _thread(merging.resolve, ctx.repo_git, "refs/heads/" + row[5])
+    live_base = await _thread(merging.resolve, ctx.repo_git, "refs/heads/" + row[6])
+    frozen = None
+    if row[8] != "open":
+        frozen = await _thread(
+            _frozen_commits,
+            ctx.repo_git,
+            int(pr_id),
+            row[12],
+            row[13],
+            live_head,
+            live_base,
+            deleted,
+        )
+    if frozen:
+        head_sha, base_sha, merge_base = frozen
+    else:
+        head_sha, base_sha = live_head, live_base
+        merge_base = (
+            await _thread(merging.merge_base, ctx.repo_git, base_sha, head_sha)
+            if head_sha and base_sha
+            else None
+        )
     return {
         "id": row[0],
         "owner": row[1],
@@ -182,8 +205,87 @@ async def load(ctx: Context, pr_id: int) -> PullRequest:
         "head_sha": head_sha,
         "base_sha": base_sha,
         "merge_base": merge_base,
+        "live_head_sha": live_head,
         "head_deleted_sha": deleted,
     }
+
+
+def closed_commits(repo_git: str, pr_id: int) -> tuple[str | None, str | None, str | None] | None:
+    """``_frozen_commits`` for a merged or closed pull request known only by id."""
+    row = database.db_pr_get(int(pr_id))
+    if not row or row[8] == "open":
+        return None
+    _draft, deleted = pull_store.pr_flags(int(pr_id))
+    return _frozen_commits(
+        repo_git,
+        int(pr_id),
+        row[12],
+        row[13],
+        merging.resolve(repo_git, "refs/heads/" + row[5]),
+        merging.resolve(repo_git, "refs/heads/" + row[6]),
+        deleted,
+    )
+
+
+def _frozen_commits(
+    repo_git: str,
+    pr_id: int,
+    merge_method: str | None,
+    merge_commit: str | None,
+    live_head: str | None,
+    live_base: str | None,
+    deleted_head: str | None,
+) -> tuple[str | None, str | None, str | None] | None:
+    """(head, base, merge base) a merged or closed pull request covered.
+
+    Uses the snapshot recorded when it was merged or closed. Pull requests from
+    before snapshots existed are reconstructed from the merge commit or the
+    deleted branch tip when possible; None means "use the live branches".
+    """
+    head, base, fork = pull_store.pr_snapshot(pr_id)
+    if head:
+        return head, base, fork
+    if not merge_commit or not merging.resolve(repo_git, merge_commit):
+        return None
+    if merge_method == "merge":
+        parents = merging.parents(repo_git, merge_commit)
+        if len(parents) == 2:
+            base, head = parents
+            return head, base, merging.merge_base(repo_git, base, head)
+        return None
+    head = live_head or (
+        deleted_head if deleted_head and merging.resolve(repo_git, deleted_head) else None
+    )
+    if not head:
+        return None
+    base = live_base or merge_commit
+    return head, base, merging.merge_base(repo_git, base, head)
+
+
+def snapshot(pr: PullRequest) -> tuple[str | None, str | None, str | None]:
+    """(head, base, merge base) to freeze when the pull request is merged or closed."""
+    return pr["head_sha"], pr["base_sha"], pr["merge_base"]
+
+
+def _pin_head(repo_git: str, pr_id: int, sha: str | None) -> None:
+    """Keep ``sha`` reachable through ``refs/pull/<id>/head``; best effort."""
+    if not sha:
+        return
+    try:
+        merging.set_pull_ref(repo_git, pr_id, sha)
+    except merging.MergeError:
+        logger.warning("Could not update refs/pull/%s/head", pr_id)
+
+
+def branch_snapshot(
+    repo_git: str, pr_id: int, head_branch: str, base_branch: str
+) -> tuple[str | None, str | None, str | None]:
+    """Freeze an open pull request's live branches just before it is closed."""
+    head = merging.resolve(repo_git, "refs/heads/" + head_branch)
+    base = merging.resolve(repo_git, "refs/heads/" + base_branch)
+    fork = merging.merge_base(repo_git, base, head) if head and base else None
+    _pin_head(repo_git, pr_id, head)
+    return head, base, fork
 
 
 def _require_write(ctx: Context, what: str) -> None:
@@ -436,7 +538,8 @@ async def merge(
         if expected_base and expected_base != base:
             raise PullError(409, "stale", "The base branch changed; refresh and try again.")
         if status["mergeable"] == "up_to_date":
-            await _thread(database.db_pr_mark_merged, pr["id"], chosen, base)
+            await _thread(_pin_head, ctx.repo_git, pr["id"], head)
+            await _thread(database.db_pr_mark_merged, pr["id"], chosen, base, snapshot(pr))
             await _thread(
                 _event, ctx, pr["id"], "merged", {"method": chosen, "sha": base, "base": pr["base"]}
             )
@@ -471,7 +574,8 @@ async def merge(
         except merging.MergeError as exc:
             status_code = {"stale": 409, "conflict": 409, "up_to_date": 409, "not_found": 404}
             raise PullError(status_code.get(exc.code, 422), exc.code, exc.message) from None
-        await _thread(database.db_pr_mark_merged, pr["id"], chosen, new_sha)
+        await _thread(_pin_head, ctx.repo_git, pr["id"], head)
+        await _thread(database.db_pr_mark_merged, pr["id"], chosen, new_sha, snapshot(pr))
         await _thread(
             _event, ctx, pr["id"], "merged", {"method": chosen, "sha": new_sha, "base": pr["base"]}
         )
@@ -576,7 +680,8 @@ async def delete_head_branch(ctx: Context, pr_id: int) -> None:
     pr = await load(ctx, pr_id)
     if pr["state"] == "open":
         raise PullError(409, "open", "Close or merge the pull request before deleting its branch.")
-    if not pr["head_sha"]:
+    live_head = pr["live_head_sha"]
+    if not live_head:
         raise PullError(409, "missing_branch", "The branch was already deleted.")
     policy = await _policy(ctx)
     if policy.get("block_direct_pushes") and _protected(policy, pr["head"]):
@@ -594,10 +699,13 @@ async def delete_head_branch(ctx: Context, pr_id: int) -> None:
     lock = ctx.server.push_locks.setdefault((ctx.owner, ctx.repo), asyncio.Lock())
     async with lock:
         try:
-            await _thread(merging.delete_branch, ctx.repo_git, pr["head"], pr["head_sha"])
+            # Pull requests merged or closed before snapshots existed have no
+            # refs/pull/<id>/head yet; pin their commits before the branch goes.
+            await _thread(_pin_head, ctx.repo_git, pr_id, pr["head_sha"])
+            await _thread(merging.delete_branch, ctx.repo_git, pr["head"], live_head)
         except merging.MergeError as exc:
             raise PullError(409, exc.code, exc.message) from None
-    await _thread(pull_store.set_head_deleted, pr_id, pr["head_sha"])
+    await _thread(pull_store.set_head_deleted, pr_id, live_head)
     await _thread(_event, ctx, pr_id, "head_ref_deleted", {"branch": pr["head"]})
 
 
@@ -606,7 +714,7 @@ async def restore_head_branch(ctx: Context, pr_id: int) -> None:
     pr = await load(ctx, pr_id)
     if not pr["head_deleted_sha"]:
         raise PullError(409, "not_deleted", "The branch was not deleted from this pull request.")
-    if pr["head_sha"]:
+    if pr["live_head_sha"]:
         raise PullError(409, "exists", "A branch with that name already exists.")
     lock = ctx.server.push_locks.setdefault((ctx.owner, ctx.repo), asyncio.Lock())
     async with lock:

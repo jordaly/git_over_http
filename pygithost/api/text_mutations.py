@@ -20,6 +20,7 @@ def edit(
     *,
     comment_id: int | None = None,
     delete: bool = False,
+    snapshot: tuple[str | None, str | None, str | None] = (None, None, None),
 ) -> Mapping[str, object]:
     """BEGIN IMMEDIATE serializes with web edits, not just other API requests."""
     if comment_id is not None:
@@ -108,6 +109,13 @@ def edit(
                     ]
                 )
                 params.append(document["state"])
+                if kind == "pulls" and document["state"] != cast(Issue | Pull, current)["state"]:
+                    # Freeze the commits a closed pull request covered; reopening
+                    # follows the live branches again.
+                    updates.extend(
+                        ["closed_head_sha=?", "closed_base_sha=?", "closed_merge_base=?"]
+                    )
+                    params.extend(snapshot if document["state"] == "closed" else (None, None, None))
             if kind == "issues":
                 updates.append("updated_at=datetime('now','localtime')")
             conn.execute(

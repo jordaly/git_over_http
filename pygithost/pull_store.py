@@ -97,6 +97,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if "head_deleted_sha" not in columns:
         # Tip of the head branch when it was deleted after merging, for "Restore branch".
         conn.execute("ALTER TABLE pull_requests ADD COLUMN head_deleted_sha TEXT")
+    # Head, base and merge base frozen when the pull request was merged or closed,
+    # so its commits and diff stay viewable after the branches move or go away.
+    for column in ("closed_head_sha", "closed_base_sha", "closed_merge_base"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE pull_requests ADD COLUMN {column} TEXT")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS pr_reviews (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -219,6 +224,19 @@ def pr_flags(pr_id: int) -> tuple[bool, str | None]:
     finally:
         conn.close()
     return (bool(row[0]), row[1]) if row else (False, None)
+
+
+def pr_snapshot(pr_id: int) -> tuple[str | None, str | None, str | None]:
+    """(head, base, merge base) recorded when the pull request was merged or closed."""
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT closed_head_sha, closed_base_sha, closed_merge_base FROM pull_requests WHERE id=?",
+            (int(pr_id),),
+        ).fetchone()
+    finally:
+        conn.close()
+    return (row[0], row[1], row[2]) if row else (None, None, None)
 
 
 def pr_flags_many(pr_ids: Iterable[int]) -> dict[int, bool]:

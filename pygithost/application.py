@@ -5978,7 +5978,10 @@ document.addEventListener("DOMContentLoaded", function() {{
         if not pr or pr[1] != owner or pr[2] != repo:
             return await self._not_found()
         if pr[8] == "open":
-            await asyncio.to_thread(db_pr_close, pr_id)
+            snapshot = await asyncio.to_thread(
+                pulls.branch_snapshot, _repo_bare_path(owner, repo), pr_id, pr[5], pr[6]
+            )
+            await asyncio.to_thread(db_pr_close, pr_id, snapshot)
             await asyncio.to_thread(
                 pull_store.add_event, pr_id, self._actor_user_id(), "closed", None
             )
@@ -8363,6 +8366,12 @@ document.getElementById("repo-copy-file")?.addEventListener("click", async funct
         env["REMOTE_ADDR"] = self._client_ip()
         env["SERVER_PROTOCOL"] = self.request_version
         env["SERVER_SOFTWARE"] = "PyGitHTTP-Async/1.0"
+        # refs/pull/<id>/head is server-owned (it keeps merged and closed pull
+        # requests' commits alive); receive-pack refuses client updates to it.
+        count = int(env.get("GIT_CONFIG_COUNT", "0"))
+        env[f"GIT_CONFIG_KEY_{count}"] = "receive.hideRefs"
+        env[f"GIT_CONFIG_VALUE_{count}"] = "refs/pull/"
+        env["GIT_CONFIG_COUNT"] = str(count + 1)
         if self.remote_user:
             env["REMOTE_USER"] = self.remote_user
 

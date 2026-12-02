@@ -285,18 +285,30 @@ async def read(api: APIContext, owner: str, repo: str, path: str, tail: str) -> 
         if not pull_rows:
             raise APIError(404, "not_found", "Pull request not found.")
         pull = pull_rows[0]
-        target = await branch_head(path, pull["base"]["ref"])
-        head = await branch_head(path, pull["head"]["ref"])
+        frozen = None
+        if pull["state"] != "open":
+            from .. import pulls
+
+            # Merged and closed pull requests keep the commits they had then.
+            frozen = await asyncio.to_thread(pulls.closed_commits, path, int(pull_view[1]))
+        if frozen and frozen[0] and frozen[1]:
+            head, target, fork = frozen[0], frozen[1], frozen[2]
+        else:
+            target = await branch_head(path, pull["base"]["ref"])
+            head = await branch_head(path, pull["head"]["ref"])
+            fork = None
         if pull_view[2] == "commits":
             return api.listing(
                 await git.commits(path, head, api.per_page + 1, api.offset, exclude=target)
             )
-        code, output = await git.git(path, "merge-base", target, head)
-        if code:
-            raise APIError(
-                409, "unrelated_histories", "Pull request branches have no common ancestor."
-            )
-        base, view = output.decode("ascii").strip(), pull_view[2]
+        if fork is None:
+            code, output = await git.git(path, "merge-base", target, head)
+            if code:
+                raise APIError(
+                    409, "unrelated_histories", "Pull request branches have no common ancestor."
+                )
+            fork = output.decode("ascii").strip()
+        base, view = fork, pull_view[2]
     else:
         raise APIError(404, "not_found", "Repository browsing endpoint not found.")
     if view == "diff":

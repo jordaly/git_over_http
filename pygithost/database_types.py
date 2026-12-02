@@ -80,6 +80,8 @@ PullRequestRow: TypeAlias = tuple[
     str | None,
     str | None,
 ]
+# Commits frozen when a pull request is merged or closed: head, base, merge base.
+PullRequestSnapshot: TypeAlias = tuple[str | None, str | None, str | None]
 # pull_requests listing: id, title, source_branch, target_branch, status,
 # created_at.
 PullRequestListRow: TypeAlias = tuple[int, str, str, str, str, str]

@@ -394,7 +394,7 @@ def _merge_box(
     pr_url = f"{base_url}/pulls/{pr['id']}"
     if pr["state"] == "merged":
         delete = safe_html("")
-        if ctx.actor.can_write and pr["head_sha"]:
+        if ctx.actor.can_write and pr["live_head_sha"]:
             delete = safe_html(
                 html_t(
                     t'<form method="POST" action="{pr_url}/head-branch/delete" class="inline-form"><button type="submit" class="secondary btn-sm">Delete branch</button></form>'
@@ -420,7 +420,7 @@ def _merge_box(
                 )
             )
         delete = safe_html("")
-        if ctx.actor.can_write and pr["head_sha"]:
+        if ctx.actor.can_write and pr["live_head_sha"]:
             delete = safe_html(
                 html_t(
                     t'<form method="POST" action="{pr_url}/head-branch/delete" class="inline-form"><button type="submit" class="secondary btn-sm">Delete branch</button></form>'

@@ -234,6 +234,14 @@ def merge_base(repo: str, a: str, b: str) -> str | None:
     return result.stdout.decode().strip() or None
 
 
+def parents(repo: str, commit: str) -> list[str]:
+    """Parent SHAs of ``commit``; empty when it is a root or no longer exists."""
+    result = _run(repo, "rev-list", "--parents", "-n", "1", _sha(commit), "--")
+    if result.returncode:
+        return []
+    return result.stdout.decode().split()[1:]
+
+
 def _tree_of(repo: str, commit: str) -> str:
     return _git(repo, "rev-parse", "--verify", commit + "^{tree}").decode().strip()
 
@@ -734,3 +742,15 @@ def create_branch(repo: str, branch: str, sha: str) -> None:
     if resolve(repo, commit) is None:
         raise MergeError("not_found", "That commit is no longer in the repository.")
     _update_refs(repo, ("refs/heads/" + name, commit, "0" * len(commit)), None)
+
+
+def pull_ref(pr_id: int) -> str:
+    """Hidden ref that keeps a pull request's head commits reachable."""
+    return f"refs/pull/{int(pr_id)}/head"
+
+
+def set_pull_ref(repo: str, pr_id: int, sha: str) -> None:
+    """Point ``refs/pull/<id>/head`` at ``sha`` so ``git gc`` keeps its commits."""
+    result = _run(repo, "update-ref", pull_ref(pr_id), _sha(sha))
+    if result.returncode:
+        raise MergeError("stale", "Could not record the pull request head.")

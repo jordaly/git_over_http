@@ -278,8 +278,13 @@ async def run_job(
     job: RunnerJob,
     root: str | os.PathLike[str],
     worker_policy: Mapping[str, Any] | None = None,
+    server_policy: object = None,
 ) -> None:
-    """Reuse the local Docker executor; its database is private to this worker."""
+    """Reuse the local Docker executor; its database is private to this worker.
+
+    ``server_policy`` is the policy GitHost sent with the claim. When present it
+    replaces the local file's ceilings; secrets still come from the local file.
+    """
     run_id, attempt = job["run_id"], job["attempt"]
     identity = {"run_id": run_id, "attempt": attempt}
     workspace = Path(tempfile.mkdtemp(prefix="job-", dir=root))
@@ -287,9 +292,10 @@ async def run_job(
     monitor: subprocess.Popen[bytes] | None = None
     fingerprint = hashlib.sha256(attempt.encode()).hexdigest()
     try:
-        from .docker_profile import authorize
+        from .docker_profile import authorize, effective_policy
 
         try:
+            worker_policy = effective_policy(worker_policy, server_policy)
             configuration = validate_config(job["config"])
             job["config"] = configuration
             row = job["row"]
@@ -542,7 +548,7 @@ async def serve(
                         handle.write(fingerprint)
                         handle.flush()
                         os.fsync(handle.fileno())
-                    await run_job(client, job, root, worker_policy)
+                    await run_job(client, job, root, worker_policy, response.get("policy"))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -580,7 +586,9 @@ def main() -> None:
     )
     run.add_argument("--once", action="store_true")
     run.add_argument(
-        "--policy-file", help="Administrator-managed JSON Docker ceilings and named secrets."
+        "--policy-file",
+        help="Administrator-managed JSON Docker ceilings and named secrets. When GitHost "
+        "sends a runner policy, its ceilings replace this file's; secrets stay here.",
     )
     prune = commands.add_parser(
         "prune-images",

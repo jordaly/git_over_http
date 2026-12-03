@@ -2352,6 +2352,43 @@ def db_ci_execution_trust_set(
         conn.close()
 
 
+def db_ci_runner_policy_get() -> str:
+    """The server-managed Docker runner policy as JSON text; empty when unset."""
+    conn = _db_connect()
+    try:
+        row = conn.execute(
+            "SELECT value FROM server_settings WHERE key='ci_runner_policy'"
+        ).fetchone()
+        return str(row[0]) if row else ""
+    finally:
+        conn.close()
+
+
+def db_ci_runner_policy_set(
+    value: str, *, actor: str | None, actor_user_id: int | None, ip: str
+) -> None:
+    """Store (or clear, with an empty value) the runner policy and audit the change."""
+    conn = _db_connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if value:
+            conn.execute(
+                """INSERT INTO server_settings(key,value) VALUES('ci_runner_policy',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (value,),
+            )
+        else:
+            conn.execute("DELETE FROM server_settings WHERE key='ci_runner_policy'")
+        conn.execute(
+            """INSERT INTO audit_events(actor,actor_user_id,action,outcome,target,detail,ip)
+            VALUES(?,?,'ci_runner_policy_update','success','docker-runners',?,?)""",
+            (actor, actor_user_id, "cleared" if not value else f"bytes={len(value)}", ip),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def db_ci_preferences_get(
     owner: str | None = None, repo: str | None = None
 ) -> tuple[JSONObject, JSONObject]:

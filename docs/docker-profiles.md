@@ -111,6 +111,24 @@ mode `640` is suitable. The worker loads it at startup; restart an idle worker
 after changes. A missing flag means the restrictive built-in policy, not unlimited
 resources. Invalid policy prevents startup.
 
+### Managing the policy from GitHost
+
+An administrator can instead manage the policy on the server, in **Server settings →
+Docker runner policy**. It uses the same fields, except `secrets`. GitHost sends it
+with every job claim, so workers apply a change to their next job without a restart.
+
+- When a server policy is set, its ceilings **replace** the local file's. Fields it
+  leaves out take the built-in defaults above, not the local file's values.
+- `secrets` name files on the worker, so they always come from the local
+  `--policy-file`, and the server refuses a policy that contains them.
+- When the server policy is empty, each worker uses its local file (or the built-in
+  defaults without one), as before.
+- Every change is recorded in the audit log as `ci_runner_policy_update`.
+
+Managing the policy on the server means anyone who can change server settings can
+raise worker ceilings (network, root user, writable root). Keep that in mind when
+granting administrator access.
+
 Changing repository JSON cannot raise these worker ceilings. Ensure the VM has
 enough actual CPU/RAM/disk; increasing a ceiling does not provision capacity.
 One-worker/per-token concurrency and GitHost scheduler limits remain unchanged.

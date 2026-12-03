@@ -87,6 +87,23 @@ class RemoteProtocolTests(unittest.TestCase):
             self.call("claim", digest="other", repositories=["charlie/project"])["job"]
         )
 
+    def test_claim_carries_the_server_runner_policy(self):
+        self.assertIsNone(self.call("claim")["policy"])
+        document = {"networks": ["none", "bridge"]}
+        database.db_ci_runner_policy_set(
+            json.dumps(document), actor="admin", actor_user_id=None, ip="127.0.0.1"
+        )
+        self.enqueue()
+        response = self.call("claim")
+        self.assertEqual(response["policy"], document)
+        self.assertIsNotNone(response["job"])
+        # Also with no job and for an out-of-scope token.
+        self.assertEqual(self.call("claim", digest="other")["policy"], document)
+        database.db_ci_runner_policy_set("", actor="admin", actor_user_id=None, ip="127.0.0.1")
+        self.assertIsNone(self.call("claim", digest="other")["policy"])
+        actions = [e for e in database.db_audit_list(action="ci_runner_policy_update")]
+        self.assertEqual(len(actions), 2)
+
     def test_claim_has_single_owner(self):
         self.enqueue()
         identity = self.claim()
@@ -775,7 +792,7 @@ class RunnerHTTPTests(unittest.TestCase):
         token = create_token("worker", ["alice/project"])
         self.assertEqual(self.post("claim", {}, self.token)[0], 401)
         self.assertEqual(self.post("claim", {}, None)[0], 401)
-        self.assertEqual(self.post("claim", {}, token)[2], {"job": None})
+        self.assertEqual(self.post("claim", {}, token)[2], {"job": None, "policy": None})
         self.assertEqual(self.request("/api/v1/user", token=token)[0], 401)
         status, _, specification = self.request("/api/runner/v1/openapi.json", token=token)
         self.assertEqual(status, 200)
@@ -801,7 +818,7 @@ class RunnerHTTPTests(unittest.TestCase):
             )
         finally:
             conn.close()
-        self.assertEqual(self.post("claim", {}, token)[2], {"job": None})
+        self.assertEqual(self.post("claim", {}, token)[2], {"job": None, "policy": None})
         client = Client(f"http://127.0.0.1:{self.server.port}", token)
         with mock.patch.object(self.server.app.ci_manager, "trust_all_repositories", True):
             self.assertEqual(self.post("claim", {}, None)[0], 401)
@@ -809,11 +826,11 @@ class RunnerHTTPTests(unittest.TestCase):
             job = client.request("claim", {})["job"]
             self.assertEqual(job["run_id"], run)
             identity = {"run_id": run, "attempt": job["attempt"]}
-            self.assertEqual(self.post("claim", {}, other_token)[2], {"job": None})
+            self.assertEqual(self.post("claim", {}, other_token)[2], {"job": None, "policy": None})
             self.assertEqual(self.post("source", identity, other_token)[0], 404)
             self.assertEqual(client.request("source", identity)["bundle"], "YnVuZGxl")
             self.assertTrue(client.request("heartbeat", identity)["accepted"])
-        self.assertEqual(self.post("claim", {}, token)[2], {"job": None})
+        self.assertEqual(self.post("claim", {}, token)[2], {"job": None, "policy": None})
         self.assertEqual(self.post("source", identity, token)[0], 404)
         self.assertEqual(self.post("heartbeat", identity, token)[0], 404)
         with mock.patch.object(self.server.app.ci_manager, "trust_all_repositories", True):

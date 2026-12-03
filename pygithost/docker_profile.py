@@ -216,6 +216,33 @@ def policy(raw: object = None) -> dict[str, Any]:
     return result
 
 
+def server_policy(raw: object) -> dict[str, Any]:
+    """Validate a worker policy managed on the GitHost server.
+
+    Secrets name files on the worker, so they stay in the worker's local
+    ``--policy-file`` and are refused here. Returns the fields as given; the
+    worker fills in its own defaults for the rest.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("The runner policy must be a JSON object.")
+    if "secrets" in raw:
+        raise ValueError(
+            "Secrets name files on the worker: keep them in the worker's --policy-file."
+        )
+    policy(raw)
+    return copy.deepcopy(raw)
+
+
+def effective_policy(local: object, server: object) -> dict[str, Any]:
+    """The policy a worker applies: the server's when it sends one, else the local file.
+
+    Secrets always come from the local file.
+    """
+    if server is None:
+        return policy(local)
+    return policy({**server_policy(server), "secrets": policy(local)["secrets"]})
+
+
 def authorize(
     request: object,
     worker_policy: object = None,

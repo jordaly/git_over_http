@@ -393,6 +393,38 @@ class SettingsPagesTests(unittest.TestCase):
                 403,
             )
 
+    def test_docker_runner_policy_is_validated_saved_and_cleared(self):
+        _, page = self.fixture.request("/admin/settings")
+        self.assertIn("Docker runner policy", page)
+        self.assertIn("Not set: each runner uses its local", page)
+        self.assertEqual(
+            self.fixture.request(
+                "/admin/settings", {"action": "ci_runner_policy", "csrf": "wrong"}
+            )[0],
+            403,
+        )
+        for bad, message in (
+            ("{", "not valid JSON"),
+            ('{"secrets": {}}', "keep them in the worker"),
+            ('{"networks": ["host"]}', "Invalid worker network allowlist"),
+        ):
+            with self.subTest(bad=bad):
+                _, page = self.save("ci_runner_policy", runner_policy=bad)
+                self.assertIn(message, page)
+                self.assertEqual(database.db_ci_runner_policy_get(), "")
+        _, page = self.save(
+            "ci_runner_policy",
+            runner_policy='{"networks": ["none", "bridge"], "builds": {"repositories": ["a/b"],'
+            ' "events": ["push"], "networks": ["bridge"]}}',
+        )
+        self.assertIn("Docker runner policy saved", page)
+        stored = json.loads(database.db_ci_runner_policy_get())
+        self.assertEqual(stored["networks"], ["none", "bridge"])
+        self.assertEqual(stored["builds"]["repositories"], ["a/b"])
+        _, page = self.save("ci_runner_policy", runner_policy="  ")
+        self.assertIn("Docker runner policy cleared", page)
+        self.assertEqual(database.db_ci_runner_policy_get(), "")
+
     def basic_fields(self, values):
         fields = {"action": "basic", "confirm_restart": "yes"}
         for keys in BASIC_GROUPS.values():

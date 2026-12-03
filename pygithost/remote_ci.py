@@ -434,11 +434,17 @@ def operation(
                 "SELECT run_id,document,attempt,owner,repo FROM ci_remote_jobs WHERE runner=? AND state='claimed'",
                 (digest,),
             ).fetchone()
+            stored_policy = conn.execute(
+                "SELECT value FROM server_settings WHERE key='ci_runner_policy'"
+            ).fetchone()
+            # The server-managed Docker ceilings travel with every claim, so workers
+            # apply a changed policy to their next job without a restart.
+            worker_policy = json.loads(stored_policy[0]) if stored_policy else None
             if row and repositories is not None and f"{row[3]}/{row[4]}" not in repositories:
                 # A policy change must not expose or replay an out-of-scope assignment.
                 conn.commit()
                 _delete_sources([r[1] for r in abandoned])
-                return {"job": None}
+                return {"job": None, "policy": worker_policy}
             if not row:
                 for candidate in conn.execute(
                     "SELECT run_id,owner,repo,document FROM ci_remote_jobs WHERE state='queued' ORDER BY run_id"
@@ -461,7 +467,10 @@ def operation(
                     break
             conn.commit()
             _delete_sources([r[1] for r in abandoned])
-            return {"job": dict(json.loads(row[1]), run_id=row[0], attempt=row[2]) if row else None}
+            return {
+                "job": dict(json.loads(row[1]), run_id=row[0], attempt=row[2]) if row else None,
+                "policy": worker_policy,
+            }
         claimed_run_id = document.get("run_id")
         claimed_attempt = document.get("attempt")
         if type(claimed_run_id) is not int or not isinstance(claimed_attempt, str):
@@ -861,7 +870,10 @@ def runner_specification() -> JsonObject:
                 },
                 "responses": {
                     "200": {
-                        "description": "Job, bundle, acknowledgement or cancel flag.",
+                        "description": "Job, bundle, acknowledgement or cancel flag. "
+                        "Claim responses also carry `policy`: the server-managed Docker "
+                        "ceilings (without secrets), or null when the worker's local "
+                        "policy file applies.",
                         "content": {"application/json": {"schema": {"type": "object"}}},
                     },
                     "401": {"description": "Invalid or revoked runner token."},

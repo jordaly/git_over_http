@@ -58,6 +58,63 @@ def execution_trust_form(
     )
 
 
+RUNNER_POLICY_INPUT_LIMIT = 65536
+
+RUNNER_POLICY_EXAMPLE = """{
+  "networks": ["none", "bridge"],
+  "image_pull": "missing",
+  "builds": {
+    "repositories": ["owner/repo"],
+    "events": ["manual", "push", "pull_request_merged"],
+    "networks": ["none", "bridge"],
+    "max_timeout_seconds": 1800,
+    "max_memory_mb": 2048,
+    "max_cpus": 2
+  }
+}"""
+
+
+def parse_runner_policy(raw: str) -> str:
+    """Validate the submitted runner policy; return the JSON to store (empty clears it)."""
+    from .docker_profile import server_policy
+
+    if len(raw) > RUNNER_POLICY_INPUT_LIMIT:
+        raise ValueError("The runner policy is too long.")
+    if not raw.strip():
+        return ""
+    try:
+        document = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"The runner policy is not valid JSON: {exc}") from None
+    return json.dumps(server_policy(document), indent=2)
+
+
+def runner_policy_form(action: str, token: str, saved: str) -> SafeHTML:
+    status = (
+        safe_html(
+            "<p>Docker runners apply this policy to every job they claim. It replaces the "
+            "ceilings in their local <code>--policy-file</code>; secrets stay in that file.</p>"
+        )
+        if saved
+        else safe_html(
+            '<p class="muted">Not set: each runner uses its local <code>--policy-file</code>, '
+            "or the built-in defaults (no network, no image builds) without one.</p>"
+        )
+    )
+    return safe_html(
+        html_t(t'''<section class="box" id="docker-runner-policy"><h2>Docker runner policy</h2>
+{status}
+<form method="POST" action="{action}" class="settings-page-form">
+<input type="hidden" name="action" value="ci_runner_policy">
+<input type="hidden" name="csrf" value="{token}">
+<label for="ci-runner-policy">Policy JSON (leave empty to use each runner's local file)</label>
+<textarea id="ci-runner-policy" name="runner_policy" rows="16" maxlength="{RUNNER_POLICY_INPUT_LIMIT}" spellcheck="false" placeholder="{RUNNER_POLICY_EXAMPLE}">{saved}</textarea>
+<p class="muted">Fields left out take the runner defaults: 1 CPU, 1024 MiB, 128 processes, 256 MiB tmpfs, 1800 s, network <code>none</code>, read-only root, non-root user, <code>image_pull: missing</code>, no image builds. A network allowlist is not a firewall: <code>bridge</code> gives jobs outbound access. Runners pick up changes with their next job; no restart is needed. Field reference: the "Docker limits and policy" guide in any repository's CI documentation.</p>
+<button type="submit">Save runner policy</button>
+</form></section>''')
+    )
+
+
 def preferences_forms(
     action: str,
     token: str,

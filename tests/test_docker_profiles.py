@@ -275,3 +275,60 @@ class DockerPolicyWorkerTests(unittest.IsolatedAsyncioTestCase):
         progress = client.calls[0][1]["progress"]
         self.assertEqual(progress["status"], "failed")
         self.assertEqual(progress["phase"], "runner policy")
+
+
+class ServerManagedPolicyTests(unittest.IsolatedAsyncioTestCase):
+    def test_server_policy_replaces_ceilings_and_keeps_local_secrets(self):
+        from pygithost.docker_profile import effective_policy, server_policy
+
+        with tempfile.TemporaryDirectory() as root:
+            secret = Path(root) / "secret"
+            secret.write_text("x")
+            local = {
+                "networks": ["none"],
+                "max_memory_mb": 4096,
+                "secrets": {
+                    "db": {"path": str(secret), "repositories": ["a/b"], "events": ["manual"]}
+                },
+            }
+            self.assertEqual(effective_policy(local, None)["networks"], ["none"])
+            merged = effective_policy(local, {"networks": ["none", "bridge"]})
+            self.assertEqual(merged["networks"], ["none", "bridge"])
+            # Fields the server leaves out take the defaults, not the local file.
+            self.assertEqual(merged["max_memory_mb"], 1024)
+            self.assertEqual(set(merged["secrets"]), {"db"})
+        for bad in ([], {"secrets": {}}, {"networks": ["host"]}, {"unknown": 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                server_policy(bad)
+
+    async def test_server_policy_authorizes_and_invalid_policy_rejects_the_job(self):
+        class Client:
+            def __init__(self):
+                self.calls = []
+
+            def request(self, action, document, **_kwargs):
+                self.calls.append((action, document))
+                return {"cancel": True}
+
+        def job():
+            return {
+                "run_id": 42,
+                "attempt": "a" * 64,
+                "row": [42, "root", "project", "manual", "main", "b" * 40, "{}"],
+                "config": {
+                    "runner": "docker",
+                    "docker": {"network": "bridge"},
+                    "timeout_seconds": 600,
+                },
+            }
+
+        with tempfile.TemporaryDirectory() as root:
+            allowed = Client()
+            await run_job(allowed, job(), Path(root), None, {"networks": ["none", "bridge"]})
+            # Past the policy check: the next request is the source download.
+            self.assertEqual(allowed.calls[0][0], "source")
+            invalid = Client()
+            await run_job(invalid, job(), Path(root), None, {"secrets": {}})
+        progress = invalid.calls[0][1]["progress"]
+        self.assertEqual(progress["phase"], "runner policy")
+        self.assertIn("Secrets name files on the worker", progress["reason"])

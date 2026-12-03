@@ -393,35 +393,63 @@ class SettingsPagesTests(unittest.TestCase):
                 403,
             )
 
-    def test_docker_runner_policy_is_validated_saved_and_cleared(self):
+    def runner_fields(self, **overrides):
+        fields = {
+            "runner_policy_managed": "yes",
+            "runner_max_cpus": "2",
+            "runner_max_memory_mb": "2048",
+            "runner_max_pids_limit": "256",
+            "runner_max_tmpfs_mb": "512",
+            "runner_max_timeout_seconds": "3600",
+            "runner_max_image_pull_timeout_seconds": "600",
+            "runner_networks": "none, bridge",
+            "runner_image_pull": "missing",
+            "runner_build_repositories": "root/project\nalice/tool",
+            "runner_build_manual": "yes",
+            "runner_build_push": "yes",
+            "runner_build_network_bridge": "yes",
+            "runner_build_max_cpus": "1.5",
+            "runner_build_max_memory_mb": "2048",
+            "runner_build_max_timeout_seconds": "1800",
+        }
+        fields.update(overrides)
+        return {k: v for k, v in fields.items() if v is not None}
+
+    def test_docker_runner_policy_form_saves_validates_and_clears(self):
         _, page = self.fixture.request("/admin/settings")
         self.assertIn("Docker runner policy", page)
-        self.assertIn("Not set: each runner uses its local", page)
+        self.assertIn("Not managed here", page)
+        self.assertIn(
+            'name="runner_max_memory_mb" type="number" min="1" step="1" value="1024"', page
+        )
         self.assertEqual(
             self.fixture.request(
                 "/admin/settings", {"action": "ci_runner_policy", "csrf": "wrong"}
             )[0],
             403,
         )
-        for bad, message in (
-            ("{", "not valid JSON"),
-            ('{"secrets": {}}', "keep them in the worker"),
-            ('{"networks": ["host"]}', "Invalid worker network allowlist"),
+        for overrides, message in (
+            ({"runner_networks": "host"}, "Invalid worker network allowlist"),
+            ({"runner_max_memory_mb": "lots"}, "Memory per job (MiB) must be a number"),
+            ({"runner_image_pull": "sometimes"}, "image_pull must be never, missing or always"),
+            ({"runner_build_manual": None, "runner_build_push": None}, "at least one event"),
         ):
-            with self.subTest(bad=bad):
-                _, page = self.save("ci_runner_policy", runner_policy=bad)
+            with self.subTest(overrides=overrides):
+                _, page = self.save("ci_runner_policy", **self.runner_fields(**overrides))
                 self.assertIn(message, page)
                 self.assertEqual(database.db_ci_runner_policy_get(), "")
-        _, page = self.save(
-            "ci_runner_policy",
-            runner_policy='{"networks": ["none", "bridge"], "builds": {"repositories": ["a/b"],'
-            ' "events": ["push"], "networks": ["bridge"]}}',
-        )
+        _, page = self.save("ci_runner_policy", **self.runner_fields())
         self.assertIn("Docker runner policy saved", page)
         stored = json.loads(database.db_ci_runner_policy_get())
         self.assertEqual(stored["networks"], ["none", "bridge"])
-        self.assertEqual(stored["builds"]["repositories"], ["a/b"])
-        _, page = self.save("ci_runner_policy", runner_policy="  ")
+        self.assertEqual(stored["max_cpus"], 2.0)
+        self.assertFalse(stored["allow_root"])
+        self.assertEqual(stored["builds"]["repositories"], ["root/project", "alice/tool"])
+        self.assertEqual(stored["builds"]["events"], ["manual", "push"])
+        self.assertEqual(stored["builds"]["networks"], ["bridge"])
+        self.assertIn("Docker runners apply this policy", page)
+        self.assertIn('value="none, bridge"', page)
+        _, page = self.save("ci_runner_policy", **self.runner_fields(runner_policy_managed=None))
         self.assertIn("Docker runner policy cleared", page)
         self.assertEqual(database.db_ci_runner_policy_get(), "")
 

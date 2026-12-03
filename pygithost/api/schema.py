@@ -22,6 +22,22 @@ def specification() -> DynamicJSONObject:
     date: DynamicJSONObject = {"type": "string", "format": "date-time"}
     schemas: DynamicJSONObject = {
         "Error": obj({"message": string, "code": string, "request_id": string}),
+        "RunnerPolicy": obj(
+            {
+                "managed": {
+                    "type": "boolean",
+                    "description": "false: runners use their local --policy-file.",
+                },
+                "policy": {
+                    "type": ["object", "null"],
+                    "description": "The stored policy, as sent to runners with each claim.",
+                },
+                "resolved": {
+                    "type": "object",
+                    "description": "The policy with built-in defaults filled in.",
+                },
+            }
+        ),
         "User": obj(
             {
                 "id": integer,
@@ -318,6 +334,11 @@ def specification() -> DynamicJSONObject:
     endpoint("/user", "currentUser", ref("User"))
     endpoint("/openapi.json", "openAPISpecification", {"type": "object"})
     endpoint("/repos", "listRepositories", ref("Repository"), listing=True)
+    endpoint("/admin/ci/runner-policy", "getRunnerPolicy", ref("RunnerPolicy"))
+    paths["/admin/ci/runner-policy"]["get"]["description"] = (
+        "Administrator token not bound to a repository. The Docker runner policy "
+        "managed on the server."
+    )
     base = "/repos/{owner}/{repo}"
     endpoint(base, "getRepository", ref("RepositoryDetail"))
     endpoint(base + "/branches", "listBranches", ref("Branch"), listing=True)
@@ -677,6 +698,25 @@ def specification() -> DynamicJSONObject:
         {"name"},
         ref("RepositoryDetail"),
         201,
+    )
+    mutation(
+        "/admin/ci/runner-policy",
+        "put",
+        "setRunnerPolicy",
+        {
+            "policy": {
+                "type": ["object", "null"],
+                "description": "Worker policy fields except secrets; null stops managing "
+                "it on the server.",
+            }
+        },
+        {"policy"},
+        ref("RunnerPolicy"),
+    )
+    paths["/admin/ci/runner-policy"]["put"]["description"] = (
+        "Administrator token with write scope, not bound to a repository. Replaces the "
+        "Docker runner policy; runners apply it to their next job. Audited as "
+        "ci_runner_policy_update."
     )
     mutation(
         base + "/branches",

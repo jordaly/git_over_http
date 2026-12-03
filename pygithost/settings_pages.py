@@ -58,47 +58,130 @@ def execution_trust_form(
     )
 
 
-RUNNER_POLICY_INPUT_LIMIT = 65536
+RUNNER_POLICY_LIMITS = (
+    ("max_cpus", "CPUs per job", "0.1", True),
+    ("max_memory_mb", "Memory per job (MiB)", "1", False),
+    ("max_pids_limit", "Processes per job", "1", False),
+    ("max_tmpfs_mb", "Writable /tmp in total (MiB)", "1", False),
+    ("max_timeout_seconds", "Job timeout (seconds)", "1", False),
+    ("max_image_pull_timeout_seconds", "Image download timeout (seconds)", "1", False),
+)
+RUNNER_BUILD_LIMITS = (
+    ("max_cpus", "CPUs per build", "0.1", True),
+    ("max_memory_mb", "Memory per build (MiB)", "1", False),
+    ("max_timeout_seconds", "Build timeout (seconds)", "1", False),
+)
+RUNNER_BUILD_EVENTS = (
+    ("manual", "Manual runs"),
+    ("push", "Pushes"),
+    ("pull_request_merged", "Merged pull requests"),
+)
 
-RUNNER_POLICY_EXAMPLE = """{
-  "networks": ["none", "bridge"],
-  "image_pull": "missing",
-  "builds": {
-    "repositories": ["owner/repo"],
-    "events": ["manual", "push", "pull_request_merged"],
-    "networks": ["none", "bridge"],
-    "max_timeout_seconds": 1800,
-    "max_memory_mb": 2048,
-    "max_cpus": 2
-  }
-}"""
+
+def _form_number(form: Mapping[str, str], key: str, label: str, decimal: bool) -> int | float:
+    raw = (form.get(key) or "").strip()
+    try:
+        value = float(raw) if decimal else int(raw)
+    except ValueError:
+        raise ValueError(f"{label} must be a number.") from None
+    return value
 
 
-def parse_runner_policy(raw: str) -> str:
-    """Validate the submitted runner policy; return the JSON to store (empty clears it)."""
+def _form_list(raw: str) -> list[str]:
+    return [item for item in raw.replace(",", "\n").split() if item]
+
+
+def parse_runner_policy_form(form: Mapping[str, str]) -> str:
+    """Build the runner policy from the settings form; return the JSON to store.
+
+    An empty result means "not managed by the server": runners use their local file.
+    """
     from .docker_profile import server_policy
 
-    if len(raw) > RUNNER_POLICY_INPUT_LIMIT:
-        raise ValueError("The runner policy is too long.")
-    if not raw.strip():
+    if form.get("runner_policy_managed") != "yes":
         return ""
-    try:
-        document = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError(f"The runner policy is not valid JSON: {exc}") from None
+    document: dict[str, Any] = {
+        key: _form_number(form, "runner_" + key, label, decimal)
+        for key, label, _step, decimal in RUNNER_POLICY_LIMITS
+    }
+    document["networks"] = _form_list(form.get("runner_networks", ""))
+    document["allow_writable_root"] = form.get("runner_allow_writable_root") == "yes"
+    document["allow_root"] = form.get("runner_allow_root") == "yes"
+    document["image_pull"] = form.get("runner_image_pull", "")
+    builds: dict[str, Any] = {
+        key: _form_number(form, "runner_build_" + key, label, decimal)
+        for key, label, _step, decimal in RUNNER_BUILD_LIMITS
+    }
+    builds["repositories"] = _form_list(form.get("runner_build_repositories", ""))
+    builds["events"] = [e for e, _label in RUNNER_BUILD_EVENTS if form.get("runner_build_" + e)]
+    builds["networks"] = [n for n in ("none", "bridge") if form.get("runner_build_network_" + n)]
+    if builds["repositories"] and (not builds["events"] or not builds["networks"]):
+        raise ValueError("Image builds need at least one event and one network.")
+    if not builds["networks"]:
+        builds["networks"] = ["none"]
+    document["builds"] = builds
     return json.dumps(server_policy(document), indent=2)
 
 
 def runner_policy_form(action: str, token: str, saved: str) -> SafeHTML:
+    from .docker_profile import policy
+
+    managed = bool(saved)
+    values = policy(json.loads(saved) if saved else None)
+    builds = values["builds"]
+
+    def checked(condition: bool) -> SafeHTML:
+        return safe_html(" checked" if condition else "")
+
+    def number_inputs(
+        prefix: str, fields: tuple[tuple[str, str, str, bool], ...], source: Mapping[str, Any]
+    ) -> SafeHTML:
+        return join_html(
+            [
+                html_t(
+                    t'''<div><label for="{prefix}{key}">{label}</label><input id="{prefix}{key}" name="{prefix}{key}" type="number" min="{step}" step="{step}" value="{source[key]}" required></div>'''
+                )
+                for key, label, step, _decimal in fields
+            ]
+        )
+
+    image_pull = join_html(
+        [
+            html_t(
+                t'''<option value="{mode}"{safe_html(" selected" if values["image_pull"] == mode else "")}>{label}</option>'''
+            )
+            for mode, label in (
+                ("missing", "missing: download images that are not cached"),
+                ("never", "never: use cached images only"),
+                ("always", "always: download before every job"),
+            )
+        ]
+    )
+    events = join_html(
+        [
+            html_t(
+                t'''<label><input type="checkbox" name="runner_build_{event}" value="yes"{checked(event in builds["events"])}> {label}</label>'''
+            )
+            for event, label in RUNNER_BUILD_EVENTS
+        ]
+    )
+    build_networks = join_html(
+        [
+            html_t(
+                t'''<label><input type="checkbox" name="runner_build_network_{net}" value="yes"{checked(net in builds["networks"])}> <code>{net}</code></label>'''
+            )
+            for net in ("none", "bridge")
+        ]
+    )
     status = (
         safe_html(
-            "<p>Docker runners apply this policy to every job they claim. It replaces the "
-            "ceilings in their local <code>--policy-file</code>; secrets stay in that file.</p>"
+            "<p>Docker runners apply this policy to every job they claim, replacing the "
+            "limits in their local <code>--policy-file</code>. Secrets stay in that file.</p>"
         )
-        if saved
+        if managed
         else safe_html(
-            '<p class="muted">Not set: each runner uses its local <code>--policy-file</code>, '
-            "or the built-in defaults (no network, no image builds) without one.</p>"
+            '<p class="muted">Not managed here: each runner uses its local '
+            "<code>--policy-file</code>, or the built-in defaults shown below without one.</p>"
         )
     )
     return safe_html(
@@ -107,9 +190,24 @@ def runner_policy_form(action: str, token: str, saved: str) -> SafeHTML:
 <form method="POST" action="{action}" class="settings-page-form">
 <input type="hidden" name="action" value="ci_runner_policy">
 <input type="hidden" name="csrf" value="{token}">
-<label for="ci-runner-policy">Policy JSON (leave empty to use each runner's local file)</label>
-<textarea id="ci-runner-policy" name="runner_policy" rows="16" maxlength="{RUNNER_POLICY_INPUT_LIMIT}" spellcheck="false" placeholder="{RUNNER_POLICY_EXAMPLE}">{saved}</textarea>
-<p class="muted">Fields left out take the runner defaults: 1 CPU, 1024 MiB, 128 processes, 256 MiB tmpfs, 1800 s, network <code>none</code>, read-only root, non-root user, <code>image_pull: missing</code>, no image builds. A network allowlist is not a firewall: <code>bridge</code> gives jobs outbound access. Runners pick up changes with their next job; no restart is needed. Field reference: the "Docker limits and policy" guide in any repository's CI documentation.</p>
+<label><input type="checkbox" name="runner_policy_managed" value="yes"{checked(managed)}> Manage the policy for all Docker runners from this server</label>
+<fieldset><legend>Job limits</legend><div class="row">{number_inputs("runner_", RUNNER_POLICY_LIMITS, values)}</div></fieldset>
+<fieldset><legend>Network and permissions</legend>
+<label for="runner-networks">Allowed job networks (comma- or newline-separated)</label>
+<input id="runner-networks" name="runner_networks" value="{", ".join(values["networks"])}" spellcheck="false">
+<p class="muted"><code>none</code> means no network. <code>bridge</code> gives jobs outbound access, including the internet: a network allowlist is not a firewall. Named Docker networks must already exist on the runner; <code>host</code> is never allowed.</p>
+<label><input type="checkbox" name="runner_allow_writable_root" value="yes"{checked(values["allow_writable_root"])}> Allow a writable container root filesystem</label>
+<label><input type="checkbox" name="runner_allow_root" value="yes"{checked(values["allow_root"])}> Allow jobs to run as root inside the container</label>
+<label for="runner-image-pull">Image downloads</label><select id="runner-image-pull" name="runner_image_pull">{image_pull}</select>
+</fieldset>
+<fieldset><legend>Image builds</legend>
+<label for="runner-build-repositories">Repositories allowed to build images (exact owner/repo, one per line)</label>
+<textarea id="runner-build-repositories" name="runner_build_repositories" rows="4" spellcheck="false">{"\n".join(builds["repositories"])}</textarea>
+<p>Events: {events}</p>
+<p>Build networks: {build_networks} <span class="muted">(<code>bridge</code> is needed when the Dockerfile installs packages)</span></p>
+<div class="row">{number_inputs("runner_build_", RUNNER_BUILD_LIMITS, builds)}</div>
+</fieldset>
+<p class="muted">Runners pick up changes with their next job; no restart is needed. Also available as <code>GET</code>/<code>PUT /api/v1/admin/ci/runner-policy</code>. Field reference: the "Docker limits and policy" guide in any repository's CI documentation.</p>
 <button type="submit">Save runner policy</button>
 </form></section>''')
     )

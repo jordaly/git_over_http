@@ -52,6 +52,47 @@ class APIWriteTests(unittest.TestCase):
             body=json.dumps(document),
         )
 
+    def test_runner_policy_api_is_admin_only_validated_and_audited(self):
+        path = "/api/v1/admin/ci/runner-policy"
+        status, _headers, result = self.request(path, token=self.admin_token)
+        self.assertEqual(status, 200, result)
+        self.assertFalse(result["managed"])
+        self.assertIsNone(result["policy"])
+        self.assertEqual(result["resolved"]["networks"], ["none"])
+        self.assertNotIn("secrets", result["resolved"])
+        bound = database.db_create_token(
+            self.admin, "bound", "read,write", repository=("alice", "project")
+        )
+        for token in (self.token, self.write_token, bound):
+            with self.subTest(token=token):
+                self.assertEqual(self.request(path, token=token)[0], 403)
+                status, _h, _r = self.mutate(path, {"policy": None}, method="PUT", token=token)
+                self.assertEqual(status, 403)
+        for bad in ({"secrets": {}}, {"networks": ["host"]}, [], "x"):
+            with self.subTest(bad=bad):
+                status, _h, result = self.mutate(
+                    path, {"policy": bad}, method="PUT", token=self.admin_write_token
+                )
+                self.assertEqual(status, 422, result)
+        self.assertEqual(database.db_ci_runner_policy_get(), "")
+        document = {"networks": ["none", "bridge"], "builds": {"repositories": ["alice/project"]}}
+        status, _h, result = self.mutate(
+            path, {"policy": document}, method="PUT", token=self.admin_write_token
+        )
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["managed"])
+        self.assertEqual(result["policy"], document)
+        self.assertEqual(result["resolved"]["builds"]["repositories"], ["alice/project"])
+        self.assertEqual(json.loads(database.db_ci_runner_policy_get()), document)
+        self.assertEqual(self.request(path, token=self.admin_token)[2]["policy"], document)
+        self.assertEqual(
+            self.mutate(path, {"policy": None}, method="PUT", token=self.admin_write_token)[0],
+            200,
+        )
+        self.assertEqual(database.db_ci_runner_policy_get(), "")
+        events = database.db_audit_list(action="ci_runner_policy_update")
+        self.assertEqual(len(events), 2)
+
     def test_write_scope_required_even_for_administrators(self):
         for token in (self.token, self.admin_token):
             status, _headers, result = self.mutate(

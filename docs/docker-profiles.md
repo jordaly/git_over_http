@@ -125,6 +125,21 @@ with every job claim, so workers apply a change to their next job without a rest
   defaults without one), as before.
 - Every change is recorded in the audit log as `ci_runner_policy_update`.
 
+The REST API exposes the same policy at `/api/v1/admin/ci/runner-policy`, for an
+administrator token that is not bound to a repository. `GET` returns `managed`, the
+stored `policy` and the `resolved` policy with defaults filled in. `PUT` (write scope
+and an `Idempotency-Key`) replaces it; `{"policy": null}` stops managing it on the
+server:
+
+```bash
+curl -X PUT http://githost:8000/api/v1/admin/ci/runner-policy \
+  -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"policy": {"networks": ["none", "bridge"],
+       "builds": {"repositories": ["owner/repo"], "events": ["manual", "push"],
+                  "networks": ["none", "bridge"]}}}'
+```
+
 Managing the policy on the server means anyone who can change server settings can
 raise worker ceilings (network, root user, writable root). Keep that in mind when
 granting administrator access.

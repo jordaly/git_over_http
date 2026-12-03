@@ -117,6 +117,11 @@ async def authorize(api: APIContext) -> tuple[str, str | None, str | None, str]:
                 403, "forbidden", "This account cannot create an owner-namespace repository."
             )
         return owner, None, None, "create_repository"
+    if api.path == "/api/v1/admin/ci/runner-policy":
+        from . import runner_policy
+
+        runner_policy.authorize(api)
+        return "", None, None, "runner_policy"
     match = re.fullmatch(r"/api/v1/repos/([^/]+)/([^/]+)(?:/(.*))?", api.path)
     if not match:
         raise APIError(405, "method_not_allowed", "Mutation endpoint is not supported.")
@@ -152,6 +157,10 @@ async def route(
         lock = api.handler.server.push_locks.setdefault((owner, repo), asyncio.Lock())
         async with lock:
             return 201, await create_repository(api, owner, repo, doc)
+    if tail == "runner_policy":
+        from . import runner_policy
+
+        return await runner_policy.update(api)
     assert repo is not None
     from . import pulls_api, repo_ops
 

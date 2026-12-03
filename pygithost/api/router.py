@@ -485,6 +485,10 @@ class API:
                     "/".join(self.identity["repository"]) if self.identity["repository"] else None
                 ),
             }
+        if self.path == PREFIX + "/admin/ci/runner-policy":
+            from . import runner_policy
+
+            return await runner_policy.read(self)
         if self.path == PREFIX + "/repos":
             self.parameters()
             scanned = await asyncio.to_thread(

@@ -3491,7 +3491,7 @@ class GitHTTPHandler:
             basic_form,
             execution_trust_form,
             parse_preferences,
-            parse_runner_policy,
+            parse_runner_policy_form,
             preferences_forms,
             runner_policy_form,
             save_basic,
@@ -3512,7 +3512,6 @@ class GitHTTPHandler:
             else safe_html("")
         )
         submitted_preferences: dict[str, str] | None = None
-        submitted_runner_policy: str | None = None
         trust_all_repositories = self.server.ci_manager.trust_all_repositories
         can_manage_trust = not trust_all_repositories and (
             _require_admin(self) if REQUIRE_AUTH else self._is_ci_trust_admin_peer()
@@ -3553,7 +3552,7 @@ class GitHTTPHandler:
                         )
                     message = "Trusted CI repositories saved. No restart is required."
                 elif action == "ci_runner_policy":
-                    stored = parse_runner_policy(form.get("runner_policy", ""))
+                    stored = parse_runner_policy_form(form)
                     async with self.server.settings_lock:
                         await _call_in_thread(
                             db_ci_runner_policy_set,
@@ -3601,10 +3600,9 @@ class GitHTTPHandler:
                     "settings_save", "failure", target=action, detail=type(exc).__name__
                 )
                 notice = safe_html(html_t(t'<p class="warn" role="alert">{str(exc)}</p>'))
-                if action == "ci_runner_policy":
-                    submitted_runner_policy = form.get("runner_policy", "")
-                else:
-                    submitted_preferences = form if action.startswith("ci_") else None
+                submitted_preferences = (
+                    form if action.startswith("ci_") and action != "ci_runner_policy" else None
+                )
         global_values, _repo = await _call_in_thread(db_ci_preferences_get)
         token = self._settings_csrf_token()
         execution_trust = safe_html("")
@@ -3669,11 +3667,7 @@ class GitHTTPHandler:
             "/admin/settings", token, global_values, submitted=submitted_preferences
         )
         runner_policy = runner_policy_form(
-            "/admin/settings",
-            token,
-            submitted_runner_policy
-            if submitted_runner_policy is not None
-            else await _call_in_thread(db_ci_runner_policy_get),
+            "/admin/settings", token, await _call_in_thread(db_ci_runner_policy_get)
         )
         body = html_t(t'''<main class="repo-page"><div class="topbar"><h1>Server settings</h1><nav class="row"><a class="pill" href="/admin/email">Email delivery</a><a class="pill" href="/admin/users">Users</a></nav></div>{notice}
 <section class="box"><h2>Appearance</h2><form method="POST" action="/admin/settings"><label for="display-name">Display name</label><input id="display-name" name="display_name" value="{value}" maxlength="80" placeholder="pygithost"><p class="muted">Shown in the top-left header on all pages. Leave blank to restore pygithost. This does not change repository URLs or email sender settings.</p><button type="submit">Save settings</button></form>{favicon_html}</section>{basic}{execution_trust}{runner_policy}{preferences}<script src="/static/settings-pages.js" defer></script></main>''')

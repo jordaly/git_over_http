@@ -1189,13 +1189,43 @@ async def _run_git(repo_git_dir: str, args: list[str]) -> tuple[int, bytes, byte
     return await _run_cmd(cmd)
 
 
+# Matches the REST API's default and the fallback below, instead of whatever
+# init.defaultBranch the server's Git happens to use.
+NEW_REPOSITORY_BRANCH = "main"
+
+
 async def _git_default_branch(repo_git: str) -> str:
     code, out, _ = await _run_git(repo_git, ["symbolic-ref", "HEAD"])
     if code == 0:
         head = out.decode("utf-8", "replace").strip()
         if head.startswith("refs/heads/"):
             return head[len("refs/heads/") :]
-    return "main"
+    return NEW_REPOSITORY_BRANCH
+
+
+async def _git_dangling_head(repo_git: str) -> str | None:
+    """Return the branch HEAD names when it does not exist, else None.
+
+    A dangling HEAD is what a first push to a branch other than the one HEAD
+    names (for example ``main`` while HEAD is ``refs/heads/master``) leaves behind.
+    """
+    code, out, _ = await _run_git(repo_git, ["symbolic-ref", "--quiet", "HEAD"])
+    if code:
+        return None
+    head = out.decode("utf-8", "replace").strip()
+    if not head.startswith("refs/heads/"):
+        return None
+    code, _, _ = await _run_git(repo_git, ["rev-parse", "--verify", "--quiet", head])
+    return head[len("refs/heads/") :] if code == 1 else None
+
+
+async def _git_set_default_branch(repo_git: str, branch: str) -> bool:
+    if not _safe_branch_name(branch):
+        return False
+    if await _git_resolve_commit(repo_git, "refs/heads/" + branch) is None:
+        return False
+    code, _, _ = await _run_git(repo_git, ["symbolic-ref", "HEAD", "refs/heads/" + branch])
+    return code == 0
 
 
 async def _git_list_branches(repo_git: str) -> list[str]:
@@ -3113,7 +3143,9 @@ class GitHTTPHandler:
         if os.path.exists(repo_git):
             return await self._ui_home("Repo already exists.", "warn")
 
-        code, out, err = await _run_cmd(["git", "init", "--bare", repo_git])
+        code, out, err = await _run_cmd(
+            ["git", "init", "--bare", "--initial-branch=" + NEW_REPOSITORY_BRANCH, repo_git]
+        )
         if code != 0:
             msg = err.decode("utf-8", "replace").strip() or out.decode("utf-8", "replace").strip()
             return await self._ui_home(str_t(t"git init --bare failed: {msg}"), "warn")
@@ -3199,11 +3231,13 @@ class GitHTTPHandler:
 }})();</script>"""
                 )
             )
+        default_branch_html = await self._default_branch_settings(base, repo_git)
         body = html_t(
             t"""<main class="repo-page">{_repo_tabs(base, "settings")}<div class="topbar"><div><h2>Settings</h2><p class="muted">Repository administration.</p></div></div>
 {notice_html}
 <section class="box"><h2>Access tokens</h2><p class="muted">Tokens are limited to one repository. A token for <strong>{full_name}</strong> can clone, fetch and (with write scope) push to it, and use the REST API for it only.</p>
 <a class="btn" href="/tokens?repo={q(full_name)}">Create a token for this repository</a></section>
+{default_branch_html}
 <section class="box repo-danger-zone"><h2>Danger zone</h2>
 <div class="repo-danger-row"><div><strong>Delete this repository</strong><p class="muted">The repository is moved to the server's deleted-repositories archive. Restoring it requires server access. Please be certain.</p></div></div>
 {delete_html}</section></main>"""
@@ -3297,6 +3331,110 @@ class GitHTTPHandler:
                 (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         await self._audit("repo_delete", "success", target=full_name, detail=str(dest))
         return dest
+
+    def _can_change_default_branch(self, dangling: bool) -> bool:
+        # The CI policy is read from the default branch, so pointing it at another
+        # branch can change the repository's protections: that takes an
+        # administrator. Repairing a default branch that does not exist only needs
+        # write scope, because that is how a locked-out repository is fixed.
+        if not _has_write_scope(self):
+            return False
+        return dangling or (_require_admin(self) if REQUIRE_AUTH else True)
+
+    async def _default_branch_settings(self, base: str, repo_git: str) -> SafeHTML:
+        branches = await _git_list_branches(repo_git)
+        current = await _git_default_branch(repo_git)
+        dangling = await _git_dangling_head(repo_git)
+        warning = (
+            safe_html(
+                html_t(
+                    t'<p class="warn" role="alert">The default branch <code>{dangling}</code> does not exist. Choose an existing branch below.</p>'
+                )
+            )
+            if dangling is not None and branches
+            else safe_html("")
+        )
+        if not branches:
+            control = safe_html(
+                '<p class="muted">This repository has no branches yet. The first branch pushed becomes the default.</p>'
+            )
+        elif not self._can_change_default_branch(dangling is not None):
+            control = safe_html(
+                html_t(
+                    t'<p>Current default branch: <code>{current}</code></p><p class="muted">Only administrators can change the default branch, because the CI policy is read from it.</p>'
+                )
+            )
+        else:
+            options = join_html(
+                [
+                    html_t(
+                        t'<option value="{b}"{safe_html(" selected" if b == current else "")}>{b}</option>'
+                    )
+                    for b in branches
+                ]
+            )
+            control = safe_html(
+                html_t(
+                    t"""<form method="POST" action="{base}/settings/default-branch" class="row">
+<input type="hidden" name="csrf" value="{self._settings_csrf_token()}">
+<label class="visually-hidden" for="default-branch">Default branch</label>
+<select id="default-branch" name="branch">{options}</select>
+<button type="submit">Update</button></form>"""
+                )
+            )
+        return safe_html(
+            html_t(
+                t"""<section class="box"><h2>Default branch</h2><p class="muted">The default branch is shown first, is the base for new pull requests, and holds the repository's <code>ci/config.json</code> policy.</p>{warning}{control}</section>"""
+            )
+        )
+
+    async def _ui_repo_default_branch(self, owner: str, repo: str) -> None:
+        owner, repo = unquote(owner), unquote(repo)
+        if not (_safe_seg(owner) and _safe_seg(repo)):
+            return await self._forbidden(b"403 Forbidden\n")
+        repo_git = _repo_bare_path(owner, repo)
+        if not os.path.isdir(repo_git):
+            return await self._not_found()
+        full_name = f"{owner}/{repo}"
+        form = await self._read_form_urlencoded()
+        if not self._valid_settings_csrf(form):
+            return await self._ui_repo_settings(
+                owner, repo, "The form expired. Reload the page and try again.", "warn", 403
+            )
+        branch = (form.get("branch") or "").strip()
+        if not _safe_branch_name(branch):
+            return await self._ui_repo_settings(owner, repo, "Invalid branch name.", "warn", 422)
+        # Deliberately independent of the CI policy: this is how a repository whose
+        # policy cannot be read is repaired.
+        lock = self.server.push_locks.setdefault((owner, repo), asyncio.Lock())
+        async with lock:
+            dangling = await _git_dangling_head(repo_git) is not None
+            if not self._can_change_default_branch(dangling):
+                await self._audit(
+                    "repo_default_branch", "failure", target=full_name, detail="forbidden"
+                )
+                message = (
+                    "You need write scope to change the default branch."
+                    if not _has_write_scope(self)
+                    else "Only administrators can change the default branch."
+                )
+                return await self._ui_repo_settings(owner, repo, message, "warn", 403)
+            if not await _git_set_default_branch(repo_git, branch):
+                await self._audit(
+                    "repo_default_branch", "failure", target=full_name, detail="missing_branch"
+                )
+                return await self._ui_repo_settings(
+                    owner, repo, str_t(t"Branch {branch} does not exist."), "warn", 404
+                )
+            await self._audit("repo_default_branch", "success", target=full_name, detail=branch)
+            try:
+                await self.server.ci_manager.refresh_retention(owner, repo)
+            except Exception:
+                logger.warning(
+                    "CI retention refresh failed after a default branch change",
+                    extra={"event": "ci_retention_refresh_failure", "owner": owner, "repo": repo},
+                )
+        return await self._ui_repo_settings(owner, repo, str_t(t"Default branch set to {branch}."))
 
     async def _ui_repo_delete(self, owner: str, repo: str) -> None:
         owner, repo = unquote(owner), unquote(repo)
@@ -3769,6 +3907,13 @@ class GitHTTPHandler:
             _git_default_branch(repo_git), _git_list_branches(repo_git)
         )
         default_commit = await _git_resolve_commit(repo_git, "refs/heads/" + default_branch)
+        dangling_html = safe_html("")
+        if default_commit is None and branches:
+            dangling_html = safe_html(
+                html_t(
+                    t'<p class="warn" role="alert">The default branch <code>{default_branch}</code> has no commits, but this repository has other branches. Switch to one above, or make one the default in <a href="/r/{q(owner)}/{q(repo)}/settings">Settings</a>.</p>'
+                )
+            )
 
         async def load_files() -> tuple[
             list[tuple[str, str]],
@@ -4035,7 +4180,7 @@ document.addEventListener("DOMContentLoaded", function() {{
 <a class="repo-toolbar-link" href="{base}/branches">{octicon("git-branch")}<strong>{len(branches)}</strong> {"Branch" if len(branches) == 1 else "Branches"}</a><a class="repo-toolbar-link" href="#repo-tags">{octicon("tag")}<strong>{tag_count}</strong> {"Tag" if tag_count == 1 else "Tags"}</a>
 <noscript><button type="button">Browse</button></noscript>{_repo_code_menu(owner, repo, default_branch, can_edit=_has_write_scope(self))}</div>
 <script>function goBranch(){{var b=document.getElementById('branchSel').value;if(!b)return;window.location='{base}/tree/' + encodeURIComponent(b) + '/';}}</script>
-<div class="box repo-files-panel">{latest_html}<div class="repo-files-scroll"><table><thead class="visually-hidden"><tr><th>Name</th><th>Last commit message</th><th>Last commit date</th></tr></thead><tbody>{files_html}</tbody></table></div>{files_pagination}</div>
+{dangling_html}<div class="box repo-files-panel">{latest_html}<div class="repo-files-scroll"><table><thead class="visually-hidden"><tr><th>Name</th><th>Last commit message</th><th>Last commit date</th></tr></thead><tbody>{files_html}</tbody></table></div>{files_pagination}</div>
 {readme_panel}</div><aside class="repo-sidebar">{about_html}{language_html}</aside></div>"""
         )
         await _send_html(
@@ -8994,6 +9139,9 @@ document.getElementById("repo-copy-file")?.addEventListener("click", async funct
         m = re.match(r"^/r/([^/]+)/([^/]+)/settings/delete$", parsed.path)
         if m:
             return await self._ui_repo_delete(m.group(1), m.group(2))
+        m = re.match(r"^/r/([^/]+)/([^/]+)/settings/default-branch$", parsed.path)
+        if m:
+            return await self._ui_repo_default_branch(m.group(1), m.group(2))
         return await self._not_found()
 
     async def do_HEAD(self) -> None:
@@ -9276,6 +9424,22 @@ class AsyncGitServer:
                 "git.push.count",
                 attributes={"repo": repository, "outcome": "success", "source": source_kind},
             )
+        if after_refs != before_refs and len(after_refs) == 1:
+            # The first push went to another branch than the one HEAD names: make
+            # the only branch the default, as GitHub and GitLab do.
+            repo_git = _repo_bare_path(owner, repo)
+            if await _git_dangling_head(repo_git) is not None:
+                only = next(iter(after_refs))
+                if await _git_set_default_branch(repo_git, only):
+                    logger.info(
+                        "Default branch set to the first pushed branch",
+                        extra={
+                            "event": "default_branch_repaired",
+                            "owner": owner,
+                            "repo": repo,
+                            "branch": only,
+                        },
+                    )
         if after_refs != before_refs:
             try:
                 await self.ci_manager.refresh_retention(owner, repo)

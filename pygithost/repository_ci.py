@@ -146,21 +146,30 @@ def git(bare: str, *args: str) -> bytes:
     return result.stdout
 
 
-def _verified_unborn(bare: str) -> bool:
-    """Return True only when Git confirms that the repository has no commits."""
+def _dangling_head_tips(bare: str) -> list[str] | None:
+    """Return the branch tips when Git confirms that ``HEAD`` names a missing branch.
+
+    This covers an unborn repository (no branches, empty list) and a repository
+    whose first push went to a branch other than the one ``HEAD`` names (for
+    example ``main`` while ``HEAD`` is ``refs/heads/master``). Any other failure
+    returns None, so the caller keeps treating it as an unreadable repository.
+    """
     head = _run_git(bare, "symbolic-ref", "--quiet", "HEAD")
     if head.returncode:
-        return False
+        return None
     branch = head.stdout.decode("ascii", "replace").strip()
     if not branch.startswith("refs/heads/") or any(char in branch for char in "\0\r\n\t"):
-        return False
+        return None
     exists = _run_git(bare, "rev-parse", "--verify", "--quiet", branch)
     if exists.returncode != 1:
-        return False
-    commits = _run_git(bare, "rev-list", "--all", "--count")
-    if commits.returncode:
-        return False
-    return commits.stdout.decode("ascii", "replace").strip() == "0"
+        return None
+    refs = _run_git(bare, "for-each-ref", "--format=%(objectname)", "refs/heads/")
+    if refs.returncode:
+        return None
+    tips = refs.stdout.decode("ascii", "replace").split()
+    if not all(re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", tip) for tip in tips):
+        return None
+    return tips
 
 
 def resolve_commit(bare: str, revision: str = "HEAD") -> str | None:
@@ -183,9 +192,16 @@ def resolve_commit(bare: str, revision: str = "HEAD") -> str | None:
             raise GitReadError("Cannot read repository CI configuration at the recorded revision.")
         return commit
     if revision == "HEAD":
-        if _verified_unborn(bare):
-            return None
-        raise GitReadError("Cannot read repository CI configuration at the recorded revision.")
+        tips = _dangling_head_tips(bare)
+        if tips is None:
+            raise GitReadError("Cannot read repository CI configuration at the recorded revision.")
+        # A dangling HEAD is an ordinary state, not a read error: with a single
+        # branch its tip is the only committed policy; otherwise (unborn, or several
+        # branches and no default) there is no committed policy and the stored
+        # repository settings apply, exactly as for the very first push.
+        if len(tips) == 1:
+            return tips[0]
+        return None
     return None
 
 

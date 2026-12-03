@@ -31,6 +31,9 @@ UI_ROUTES: dict[str, list[Endpoint] | str] = {
     # ---- repositories, files and branches
     "/create-repo": [("post", "/user/repos")],
     r"^/r/([^/]+)/([^/]+)/settings/delete$": [("delete", _R)],
+    r"^/r/([^/]+)/([^/]+)/settings/default-branch$": (
+        "repository administration (default branch) is web-only for now"
+    ),
     r"^/r/([^/]+)/([^/]+)/ide/commit$": [("post", _R + "/commits")],
     r"^/r/([^/]+)/([^/]+)/branches/create$": [("post", _R + "/branches")],
     r"^/r/([^/]+)/([^/]+)/branches/delete$": [("delete", _R + "/branches/{branch}")],
